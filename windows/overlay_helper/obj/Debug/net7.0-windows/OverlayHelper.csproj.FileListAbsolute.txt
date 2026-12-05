@@ -1,0 +1,14 @@
+C:\src\hatirlatici_\windows\overlay_helper\bin\Debug\net7.0-windows\OverlayHelper.exe
+C:\src\hatirlatici_\windows\overlay_helper\bin\Debug\net7.0-windows\OverlayHelper.deps.json
+C:\src\hatirlatici_\windows\overlay_helper\bin\Debug\net7.0-windows\OverlayHelper.runtimeconfig.json
+C:\src\hatirlatici_\windows\overlay_helper\bin\Debug\net7.0-windows\OverlayHelper.dll
+C:\src\hatirlatici_\windows\overlay_helper\bin\Debug\net7.0-windows\OverlayHelper.pdb
+C:\src\hatirlatici_\windows\overlay_helper\obj\Debug\net7.0-windows\OverlayHelper.GeneratedMSBuildEditorConfig.editorconfig
+C:\src\hatirlatici_\windows\overlay_helper\obj\Debug\net7.0-windows\OverlayHelper.AssemblyInfoInputs.cache
+C:\src\hatirlatici_\windows\overlay_helper\obj\Debug\net7.0-windows\OverlayHelper.AssemblyInfo.cs
+C:\src\hatirlatici_\windows\overlay_helper\obj\Debug\net7.0-windows\OverlayHelper.csproj.CoreCompileInputs.cache
+C:\src\hatirlatici_\windows\overlay_helper\obj\Debug\net7.0-windows\OverlayHelper.dll
+C:\src\hatirlatici_\windows\overlay_helper\obj\Debug\net7.0-windows\refint\OverlayHelper.dll
+C:\src\hatirlatici_\windows\overlay_helper\obj\Debug\net7.0-windows\OverlayHelper.pdb
+C:\src\hatirlatici_\windows\overlay_helper\obj\Debug\net7.0-windows\OverlayHelper.genruntimeconfig.cache
+C:\src\hatirlatici_\windows\overlay_helper\obj\Debug\net7.0-windows\ref\OverlayHelper.dll
