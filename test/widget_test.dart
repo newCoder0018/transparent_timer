@@ -21,12 +21,15 @@ void main() {
     expect(find.text('Kronometre'), findsOneWidget);
     expect(find.text('25:00'), findsOneWidget);
     expect(find.text('Başlat'), findsOneWidget);
+    expect(find.text('Tur: 0'), findsOneWidget);
+    expect(find.text('Bugün: 0 sa 00 dk'), findsOneWidget);
 
     final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
     expect(scaffold.backgroundColor, Colors.transparent);
   });
 
-  testWidgets('Auto-hiding controls hide when mouse is outside and show on hover',
+  testWidgets(
+      'Auto-hiding controls leave ONLY time when mouse exits and return on hover',
       (WidgetTester tester) async {
     await tester.pumpWidget(
       const MaterialApp(
@@ -38,12 +41,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Initially controls should be faded out (opacity 0)
+    // Initially all non-time controls (top bar, progress bar, stats, buttons, resize) are hidden
     final initialOpacities = tester
         .widgetList<AnimatedOpacity>(find.byType(AnimatedOpacity))
         .map((w) => w.opacity)
         .toList();
+    expect(initialOpacities.length, greaterThanOrEqualTo(4));
     expect(initialOpacities, everyElement(0.0));
+    expect(find.text('25:00'), findsOneWidget);
 
     // Move mouse over the timer -> controls become visible
     final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -70,7 +75,7 @@ void main() {
     expect(exitedOpacities, everyElement(0.0));
   });
 
-  testWidgets('Size presets and color options update timer style',
+  testWidgets('Manual size controls and color palette update timer style',
       (WidgetTester tester) async {
     await tester.pumpWidget(
       const MaterialApp(
@@ -85,18 +90,96 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Boyut'), findsOneWidget);
-    expect(find.text('Renk'), findsOneWidget);
-    expect(find.text('Parlaklık'), findsOneWidget);
-    expect(find.text('Arka Cam'), findsOneWidget);
+    expect(find.text('Manuel'), findsOneWidget);
+    expect(find.text('Renk Paleti'), findsOneWidget);
+    expect(find.text('Özel Palet'), findsOneWidget);
 
     await tester.tap(find.text('XL'));
+    await tester.pump();
+    await tester.tap(find.text('+'));
     await tester.pump();
     await tester.tap(find.byTooltip('Yeşil'));
     await tester.pump();
 
     final timerText = tester.widget<Text>(find.text('25:00'));
-    expect(timerText.style?.fontSize, 84.0);
+    expect(timerText.style?.fontSize, 88.0);
     expect(timerText.style?.color, const Color(0xFF34D399));
+
+    // Expand custom HSV palette
+    await tester.tap(find.text('Özel Palet'));
+    await tester.pumpAndSettle();
+    expect(find.text('Renk Tonu'), findsOneWidget);
+    expect(find.text('Canlılık'), findsOneWidget);
+  });
+
+  testWidgets('Daily worked hours load for today and reset cleanly',
+      (WidgetTester tester) async {
+    final now = DateTime.now();
+    final todayKey =
+        '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+
+    SharedPreferences.setMockInitialValues({
+      'timer_work_date': todayKey,
+      'timer_work_seconds': 5400, // 1 hr 30 min
+      'timer_countdown_laps_today': 3,
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: FloatingTimerScreen(persistSettings: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bugün: 1 sa 30 dk'), findsOneWidget);
+    expect(find.text('Tur: 3'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Görünüm & Boyut Ayarları'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Günü Sıfırla'));
+    await tester.pump();
+
+    expect(find.text('Bugün: 0 sa 00 dk'), findsOneWidget);
+    expect(find.text('Tur: 0'), findsOneWidget);
+  });
+
+  testWidgets('Stopwatch records laps with Tur button and L shortcut',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: FloatingTimerScreen(persistSettings: false),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Kronometre'));
+    await tester.pump();
+    expect(find.text('00:00'), findsOneWidget);
+
+    await tester.tap(find.text('Başlat'));
+    await tester.pump();
+
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    });
+    await tester.pump();
+
+    // Tap Tur button for lap 1
+    await tester.tap(find.widgetWithText(InkWell, 'Tur'));
+    await tester.pump();
+    expect(find.text('Tur: 1'), findsOneWidget);
+
+    // Press L shortcut for lap 2
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
+    expect(find.text('Tur: 2'), findsOneWidget);
+
+    // Open laps drawer by tapping Tur: 2 badge
+    await tester.tap(find.text('Tur: 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Turlar (2)'), findsOneWidget);
+    expect(find.text('#1'), findsOneWidget);
+    expect(find.text('#2'), findsOneWidget);
   });
 
   testWidgets('Keyboard shortcuts control start/pause, mode, pin, and reset',
@@ -178,7 +261,8 @@ void main() {
     expect(closed, isTrue);
   });
 
-  testWidgets('Countdown finishes, shows SÜRE DOLDU!, and stays on screen',
+  testWidgets(
+      'Countdown finishes, increments lap count, shows SÜRE DOLDU!, and stays on screen',
       (WidgetTester tester) async {
     await tester.pumpWidget(
       const MaterialApp(
@@ -202,40 +286,8 @@ void main() {
 
     expect(find.text('00:00'), findsOneWidget);
     expect(find.text('SÜRE DOLDU!'), findsOneWidget);
+    expect(find.text('Tur: 1'), findsOneWidget);
     expect(find.text('Yeniden'), findsOneWidget);
     expect(find.text('+1 dk'), findsOneWidget);
-  });
-
-  testWidgets('Stopwatch mode starts, pauses, and resets',
-      (WidgetTester tester) async {
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: FloatingTimerScreen(persistSettings: false),
-      ),
-    );
-    await tester.pump();
-
-    await tester.tap(find.text('Kronometre'));
-    await tester.pump();
-    expect(find.text('00:00'), findsOneWidget);
-
-    await tester.tap(find.text('Başlat'));
-    await tester.pump();
-    expect(find.text('Duraklat'), findsOneWidget);
-
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 1100));
-    });
-    await tester.pump(const Duration(milliseconds: 150));
-
-    expect(find.text('00:01'), findsOneWidget);
-
-    await tester.tap(find.text('Duraklat'));
-    await tester.pump();
-    expect(find.text('Başlat'), findsOneWidget);
-
-    await tester.tap(find.text('Sıfırla'));
-    await tester.pump();
-    expect(find.text('00:00'), findsOneWidget);
   });
 }

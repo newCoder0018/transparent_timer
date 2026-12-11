@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -11,22 +12,15 @@ import '../theme/app_theme.dart';
 enum TimerMode { countdown, stopwatch }
 
 enum TimerSizePreset {
-  small('S', 36, 30, Size(290, 160)),
-  medium('M', 50, 40, Size(340, 185)),
-  large('L', 66, 52, Size(390, 210)),
-  extraLarge('XL', 84, 64, Size(445, 235));
+  small('S', 36),
+  medium('M', 50),
+  large('L', 66),
+  extraLarge('XL', 84);
 
   final String label;
   final double fontSize;
-  final double hourFontSize;
-  final Size compactWindowSize;
 
-  const TimerSizePreset(
-    this.label,
-    this.fontSize,
-    this.hourFontSize,
-    this.compactWindowSize,
-  );
+  const TimerSizePreset(this.label, this.fontSize);
 }
 
 class TimerColorOption {
@@ -36,13 +30,17 @@ class TimerColorOption {
   const TimerColorOption(this.name, this.color);
 }
 
-const List<TimerColorOption> kTimerColors = [
+const List<TimerColorOption> kTimerPaletteSwatches = [
   TimerColorOption('Beyaz', Colors.white),
-  TimerColorOption('Yeşil', Color(0xFF34D399)),
+  TimerColorOption('Buz Mavisi', Color(0xFF38BDF8)),
   TimerColorOption('Mavi', Color(0xFF60A5FA)),
-  TimerColorOption('Turuncu', Color(0xFFFB923C)),
+  TimerColorOption('İndigo', Color(0xFF818CF8)),
+  TimerColorOption('Mor', Color(0xFFC084FC)),
   TimerColorOption('Pembe', Color(0xFFF472B6)),
-  TimerColorOption('Sarı', Color(0xFFFBBF24)),
+  TimerColorOption('Mercan', Color(0xFFFB7185)),
+  TimerColorOption('Turuncu', Color(0xFFFB923C)),
+  TimerColorOption('Altın', Color(0xFFFBBF24)),
+  TimerColorOption('Yeşil', Color(0xFF34D399)),
 ];
 
 class FloatingTimerScreen extends StatefulWidget {
@@ -66,13 +64,19 @@ class FloatingTimerScreen extends StatefulWidget {
 }
 
 class _FloatingTimerScreenState extends State<FloatingTimerScreen>
-    with SingleTickerProviderStateMixin {
-  static const String _prefSizeKey = 'timer_size_index';
-  static const String _prefColorKey = 'timer_color_index';
+    with SingleTickerProviderStateMixin, WindowListener {
+  static const String _prefFontSizeKey = 'timer_font_size';
+  static const String _prefColorArgbKey = 'timer_color_argb';
   static const String _prefTextOpacityKey = 'timer_text_opacity';
   static const String _prefGlassOpacityKey = 'timer_glass_opacity';
   static const String _prefModeKey = 'timer_mode';
   static const String _prefCountdownSecKey = 'timer_countdown_seconds';
+  static const String _prefWorkDateKey = 'timer_work_date';
+  static const String _prefWorkSecondsKey = 'timer_work_seconds';
+  static const String _prefCountdownLapsKey = 'timer_countdown_laps_today';
+
+  static const double _minFontSize = 24.0;
+  static const double _maxFontSize = 120.0;
 
   late TimerMode _mode;
   late Duration _countdownTarget;
@@ -85,6 +89,14 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
   final Stopwatch _stopwatch = Stopwatch();
   Duration _stopwatchElapsedOffset = Duration.zero;
 
+  // Lap & daily work tracking
+  int _countdownLaps = 0;
+  final List<Duration> _stopwatchLaps = [];
+  late String _trackedDateKey;
+  int _todayWorkedMs = 0;
+  DateTime? _lastActiveTickAt;
+  DateTime? _lastWorkPersistAt;
+
   Timer? _ticker;
   Timer? _introTimer;
 
@@ -93,11 +105,15 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
   bool _introControlsVisible = true;
   bool _showDurationEditor = false;
   bool _showSettingsPanel = false;
+  bool _showLapsPanel = false;
   bool _showCustomInput = false;
+  bool _showCustomPalette = false;
+  bool _isSyncingWindowSize = false;
 
   // Visual customization state
-  TimerSizePreset _sizePreset = TimerSizePreset.medium;
-  int _colorIndex = 0;
+  double _fontSize = TimerSizePreset.medium.fontSize;
+  Color _selectedColor = Colors.white;
+  HSVColor _paletteHsv = HSVColor.fromColor(const Color(0xFF34D399));
   double _textOpacity = 1.0;
   double _glassOpacity = 0.0;
 
@@ -119,15 +135,19 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
       _isHovered ||
       _introControlsVisible ||
       _showDurationEditor ||
-      _showSettingsPanel;
+      _showSettingsPanel ||
+      _showLapsPanel;
 
-  Color get _selectedColor =>
-      kTimerColors[_colorIndex.clamp(0, kTimerColors.length - 1)].color;
+  int get _activeLapCount =>
+      _mode == TimerMode.countdown ? _countdownLaps : _stopwatchLaps.length;
+
+  Duration get _todayWorkedDuration => Duration(milliseconds: _todayWorkedMs);
 
   @override
   void initState() {
     super.initState();
     _mode = widget.initialMode;
+    _trackedDateKey = _formatDateKey(DateTime.now());
     _countdownTarget = widget.initialDuration > Duration.zero
         ? widget.initialDuration
         : const Duration(minutes: 1);
@@ -151,6 +171,12 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
       CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
     );
 
+    if (_isDesktop) {
+      try {
+        windowManager.addListener(this);
+      } catch (_) {}
+    }
+
     _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) {
       _onTick();
     });
@@ -173,6 +199,12 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
 
   @override
   void dispose() {
+    _saveWorkStats();
+    if (_isDesktop) {
+      try {
+        windowManager.removeListener(this);
+      } catch (_) {}
+    }
     _ticker?.cancel();
     _introTimer?.cancel();
     _minutesController.dispose();
@@ -184,28 +216,69 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     super.dispose();
   }
 
+  @override
+  void onWindowBlur() {
+    if (!mounted) return;
+    if (_showDurationEditor || _showSettingsPanel || _showLapsPanel) return;
+    _introTimer?.cancel();
+    if (_isHovered || _introControlsVisible) {
+      setState(() {
+        _isHovered = false;
+        _introControlsVisible = false;
+      });
+    }
+  }
+
+  @override
+  void onWindowResized() async {
+    if (!mounted || !_isDesktop || _isSyncingWindowSize) return;
+    if (_showDurationEditor || _showSettingsPanel || _showLapsPanel) return;
+    try {
+      final size = await windowManager.getSize();
+      if (!mounted) return;
+      final byWidth = (size.width - 100) / 4.5;
+      final byHeight = (size.height - 125) / 1.45;
+      final nextFont = math.min(byWidth, byHeight).clamp(_minFontSize, _maxFontSize);
+      if ((nextFont - _fontSize).abs() >= 1.0) {
+        setState(() {
+          _fontSize = nextFont;
+        });
+        _savePreferences();
+      }
+    } catch (_) {}
+  }
+
+  String _formatDateKey(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
   Future<void> _loadPreferences() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
 
-      final sizeIdx = prefs.getInt(_prefSizeKey);
-      final colorIdx = prefs.getInt(_prefColorKey);
+      final savedFontSize = prefs.getDouble(_prefFontSizeKey);
+      final savedColorArgb = prefs.getInt(_prefColorArgbKey);
       final textOp = prefs.getDouble(_prefTextOpacityKey);
       final glassOp = prefs.getDouble(_prefGlassOpacityKey);
       final modeStr = prefs.getString(_prefModeKey);
       final savedSeconds = prefs.getInt(_prefCountdownSecKey);
 
+      final todayKey = _formatDateKey(DateTime.now());
+      final storedDate = prefs.getString(_prefWorkDateKey);
+      final storedWorkSeconds = prefs.getInt(_prefWorkSecondsKey) ?? 0;
+      final storedLaps = prefs.getInt(_prefCountdownLapsKey) ?? 0;
+
       setState(() {
-        if (sizeIdx != null &&
-            sizeIdx >= 0 &&
-            sizeIdx < TimerSizePreset.values.length) {
-          _sizePreset = TimerSizePreset.values[sizeIdx];
+        if (savedFontSize != null) {
+          _fontSize = savedFontSize.clamp(_minFontSize, _maxFontSize);
         }
-        if (colorIdx != null &&
-            colorIdx >= 0 &&
-            colorIdx < kTimerColors.length) {
-          _colorIndex = colorIdx;
+        if (savedColorArgb != null) {
+          _selectedColor = Color(savedColorArgb);
+          _paletteHsv = HSVColor.fromColor(_selectedColor);
         }
         if (textOp != null) {
           _textOpacity = textOp.clamp(0.25, 1.0);
@@ -224,6 +297,14 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
           _secondsController.text =
               (savedSeconds % 60).toString().padLeft(2, '0');
         }
+        _trackedDateKey = todayKey;
+        if (storedDate == todayKey) {
+          _todayWorkedMs = math.max(0, storedWorkSeconds) * 1000;
+          _countdownLaps = math.max(0, storedLaps);
+        } else {
+          _todayWorkedMs = 0;
+          _countdownLaps = 0;
+        }
       });
 
       _syncWindowSize();
@@ -234,8 +315,8 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     if (!widget.persistSettings) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_prefSizeKey, _sizePreset.index);
-      await prefs.setInt(_prefColorKey, _colorIndex);
+      await prefs.setDouble(_prefFontSizeKey, _fontSize);
+      await prefs.setInt(_prefColorArgbKey, _selectedColor.toARGB32());
       await prefs.setDouble(_prefTextOpacityKey, _textOpacity);
       await prefs.setDouble(_prefGlassOpacityKey, _glassOpacity);
       await prefs.setString(
@@ -243,6 +324,16 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
         _mode == TimerMode.stopwatch ? 'stopwatch' : 'countdown',
       );
       await prefs.setInt(_prefCountdownSecKey, _countdownTarget.inSeconds);
+    } catch (_) {}
+  }
+
+  Future<void> _saveWorkStats() async {
+    if (!widget.persistSettings) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefWorkDateKey, _trackedDateKey);
+      await prefs.setInt(_prefWorkSecondsKey, _todayWorkedMs ~/ 1000);
+      await prefs.setInt(_prefCountdownLapsKey, _countdownLaps);
     } catch (_) {}
   }
 
@@ -266,6 +357,37 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
   void _onTick() {
     if (!mounted) return;
 
+    final now = DateTime.now();
+    final todayKey = _formatDateKey(now);
+    bool shouldUpdate = false;
+
+    if (todayKey != _trackedDateKey) {
+      _trackedDateKey = todayKey;
+      _todayWorkedMs = 0;
+      _countdownLaps = 0;
+      _saveWorkStats();
+      shouldUpdate = true;
+    }
+
+    final anyRunning = _countdownWatch.isRunning || _stopwatch.isRunning;
+    if (anyRunning) {
+      if (_lastActiveTickAt != null) {
+        final deltaMs = now.difference(_lastActiveTickAt!).inMilliseconds;
+        if (deltaMs > 0 && deltaMs < 2500) {
+          _todayWorkedMs += deltaMs;
+        }
+      }
+      _lastActiveTickAt = now;
+      if (_lastWorkPersistAt == null ||
+          now.difference(_lastWorkPersistAt!).inSeconds >= 5) {
+        _lastWorkPersistAt = now;
+        _saveWorkStats();
+      }
+      shouldUpdate = true;
+    } else {
+      _lastActiveTickAt = null;
+    }
+
     if (_countdownWatch.isRunning) {
       final rem = _countdownRemaining;
       if (rem == Duration.zero && !_countdownFinished) {
@@ -273,14 +395,16 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
         _countdownWatch.reset();
         _countdownElapsedOffset = _countdownTarget;
         _countdownFinished = true;
+        _countdownLaps += 1;
+        _lastActiveTickAt = null;
+        _saveWorkStats();
         _pulseController.repeat(reverse: true);
         SystemSound.play(SystemSoundType.alert);
+        shouldUpdate = true;
       }
     }
 
-    if (_countdownWatch.isRunning ||
-        _stopwatch.isRunning ||
-        _countdownFinished) {
+    if (shouldUpdate || _countdownFinished) {
       setState(() {});
     }
   }
@@ -289,6 +413,13 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     if (!_isDesktop) return;
     try {
       await windowManager.startDragging();
+    } catch (_) {}
+  }
+
+  Future<void> _startCornerResize() async {
+    if (!_isDesktop) return;
+    try {
+      await windowManager.startResizing(ResizeEdge.bottomRight);
     } catch (_) {}
   }
 
@@ -304,6 +435,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
   }
 
   Future<void> _closeApp() async {
+    await _saveWorkStats();
     if (widget.onClose != null) {
       widget.onClose!();
       return;
@@ -315,26 +447,41 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     }
   }
 
+  Size _compactWindowSizeForFont(double fontSize) {
+    final width = (fontSize * 4.5 + 100).clamp(285.0, 620.0);
+    final height = (fontSize * 1.45 + 125).clamp(170.0, 340.0);
+    return Size(width, height);
+  }
+
   Size _targetWindowSize() {
-    final base = _sizePreset.compactWindowSize;
+    final base = _compactWindowSizeForFont(_fontSize);
     double width = base.width;
     double height = base.height;
 
     if (_showSettingsPanel) {
-      width = width < 365 ? 365 : width;
-      height = base.height + 195;
+      width = math.max(width, 395.0);
+      height = base.height + (_showCustomPalette ? 315.0 : 230.0);
     } else if (_showDurationEditor) {
-      width = width < 340 ? 340 : width;
-      height = base.height + 90;
+      width = math.max(width, 350.0);
+      height = base.height + 92.0;
+    } else if (_showLapsPanel && _mode == TimerMode.stopwatch) {
+      width = math.max(width, 340.0);
+      height = base.height + 125.0;
     }
     return Size(width, height);
   }
 
   Future<void> _syncWindowSize() async {
     if (!_isDesktop) return;
+    _isSyncingWindowSize = true;
     try {
       await windowManager.setSize(_targetWindowSize());
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 120), () {
+        _isSyncingWindowSize = false;
+      });
+    }
   }
 
   void _revealControlsTemporarily() {
@@ -357,6 +504,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
       _showDurationEditor = !_showDurationEditor;
       if (_showDurationEditor) {
         _showSettingsPanel = false;
+        _showLapsPanel = false;
         _minutesController.text = (_countdownTarget.inSeconds ~/ 60).toString();
         _secondsController.text =
             (_countdownTarget.inSeconds % 60).toString().padLeft(2, '0');
@@ -372,6 +520,20 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
       _showSettingsPanel = !_showSettingsPanel;
       if (_showSettingsPanel) {
         _showDurationEditor = false;
+        _showLapsPanel = false;
+        _showCustomInput = false;
+      }
+    });
+    _syncWindowSize();
+  }
+
+  void _toggleLapsPanel() {
+    if (_mode != TimerMode.stopwatch) return;
+    setState(() {
+      _showLapsPanel = !_showLapsPanel;
+      if (_showLapsPanel) {
+        _showSettingsPanel = false;
+        _showDurationEditor = false;
         _showCustomInput = false;
       }
     });
@@ -382,9 +544,11 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     if (_mode == mode) return;
     setState(() {
       _mode = mode;
-      if (mode == TimerMode.stopwatch && _showDurationEditor) {
+      if (mode == TimerMode.stopwatch) {
         _showDurationEditor = false;
         _showCustomInput = false;
+      } else {
+        _showLapsPanel = false;
       }
     });
     _syncWindowSize();
@@ -402,6 +566,8 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
         _countdownWatch
           ..stop()
           ..reset();
+        _lastActiveTickAt = null;
+        _saveWorkStats();
       } else {
         if (_showDurationEditor || _showSettingsPanel) {
           _showDurationEditor = false;
@@ -409,6 +575,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
           _showCustomInput = false;
           _syncWindowSize();
         }
+        _lastActiveTickAt = DateTime.now();
         _countdownWatch.start();
       }
     } else {
@@ -417,7 +584,14 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
         _stopwatch
           ..stop()
           ..reset();
+        _lastActiveTickAt = null;
+        _saveWorkStats();
       } else {
+        if (_showSettingsPanel) {
+          _showSettingsPanel = false;
+          _syncWindowSize();
+        }
+        _lastActiveTickAt = DateTime.now();
         _stopwatch.start();
       }
     }
@@ -425,6 +599,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
   }
 
   void _resetActiveTimer() {
+    _lastActiveTickAt = null;
     if (_mode == TimerMode.countdown) {
       _countdownWatch
         ..stop()
@@ -438,7 +613,13 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
         ..stop()
         ..reset();
       _stopwatchElapsedOffset = Duration.zero;
+      _stopwatchLaps.clear();
+      if (_showLapsPanel) {
+        _showLapsPanel = false;
+        _syncWindowSize();
+      }
     }
+    _saveWorkStats();
     setState(() {});
   }
 
@@ -450,8 +631,43 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     _countdownFinished = false;
     _pulseController.stop();
     _pulseController.reset();
+    _lastActiveTickAt = DateTime.now();
     _countdownWatch.start();
     setState(() {});
+  }
+
+  void _recordStopwatchLap() {
+    if (_mode != TimerMode.stopwatch) return;
+    final elapsed = _stopwatchElapsed;
+    if (elapsed == Duration.zero) return;
+    setState(() {
+      _stopwatchLaps.add(elapsed);
+    });
+  }
+
+  void _resetTodayStats() {
+    setState(() {
+      _todayWorkedMs = 0;
+      _countdownLaps = 0;
+    });
+    _saveWorkStats();
+  }
+
+  void _setFontSize(double size) {
+    setState(() {
+      _fontSize = size.clamp(_minFontSize, _maxFontSize);
+    });
+    _syncWindowSize();
+  }
+
+  void _selectColor(Color color, {bool updatePalette = true}) {
+    setState(() {
+      _selectedColor = color;
+      if (updatePalette) {
+        _paletteHsv = HSVColor.fromColor(color);
+      }
+    });
+    _savePreferences();
   }
 
   void _setCountdownDuration(Duration duration) {
@@ -464,6 +680,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     _countdownFinished = false;
     _pulseController.stop();
     _pulseController.reset();
+    _lastActiveTickAt = null;
     setState(() {
       _countdownTarget = safeDuration;
       _minutesController.text = (safeDuration.inSeconds ~/ 60).toString();
@@ -543,6 +760,10 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
       _resetActiveTimer();
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyL && _mode == TimerMode.stopwatch) {
+      _recordStopwatchLap();
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.keyM) {
       _switchMode(
         _mode == TimerMode.countdown
@@ -556,10 +777,11 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape &&
-        (_showDurationEditor || _showSettingsPanel)) {
+        (_showDurationEditor || _showSettingsPanel || _showLapsPanel)) {
       setState(() {
         _showDurationEditor = false;
         _showSettingsPanel = false;
+        _showLapsPanel = false;
         _showCustomInput = false;
       });
       _syncWindowSize();
@@ -581,6 +803,17 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     }
     return '${minutes.toString().padLeft(2, '0')}:'
         '${seconds.toString().padLeft(2, '0')}';
+  }
+
+  String _formatStopwatchWithTenths(Duration d) {
+    final tenths = (d.inMilliseconds % 1000) ~/ 100;
+    return '${_formatDuration(d)}.$tenths';
+  }
+
+  String _formatTodayWorkedHours(Duration d) {
+    final hours = d.inHours;
+    final minutes = d.inMinutes % 60;
+    return '$hours sa ${minutes.toString().padLeft(2, '0')} dk';
   }
 
   List<Shadow> _readableTextShadows({double opacityScale = 1.0}) => [
@@ -612,9 +845,10 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
         ? const Color(0xFFFF8A9B)
         : _selectedColor;
 
+    final bool isDefaultWhite = _selectedColor.toARGB32() == Colors.white.toARGB32();
     final Color accentColor = _countdownFinished && isCountdown
         ? AppTheme.accentRose
-        : (_colorIndex == 0
+        : (isDefaultWhite
             ? (_isRunning ? AppTheme.secondary : AppTheme.primaryLight)
             : _selectedColor);
 
@@ -626,83 +860,138 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
         focusNode: _rootFocusNode,
         autofocus: true,
         onKeyEvent: _handleKeyEvent,
-        child: MouseRegion(
-          onEnter: (_) {
-            _introTimer?.cancel();
-            if (!_isHovered) {
-              setState(() => _isHovered = true);
-            }
-          },
-          onExit: (_) {
-            if (_isHovered) {
-              setState(() => _isHovered = false);
-            }
-          },
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onPanStart: (_) => _startDragging(),
-            onTap: () {
-              if (!_minutesFocusNode.hasFocus && !_secondsFocusNode.hasFocus) {
-                _rootFocusNode.requestFocus();
-              }
-              if (!showControls) {
-                _revealControlsTemporarily();
+        child: SizedBox.expand(
+          child: MouseRegion(
+            onEnter: (_) {
+              _introTimer?.cancel();
+              if (!_isHovered) {
+                setState(() => _isHovered = true);
               }
             },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              decoration: BoxDecoration(
-                color: _glassOpacity > 0.005
-                    ? Colors.black.withValues(alpha: _glassOpacity)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(20),
-                border: _glassOpacity > 0.02
-                    ? Border.all(
-                        color: Colors.white.withValues(alpha: 0.12),
-                        width: 1,
-                      )
-                    : null,
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Center(
-                child: SingleChildScrollView(
-                  physics: const NeverScrollableScrollPhysics(),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      _buildAutoHideSection(
+            onHover: (_) {
+              if (!_isHovered) {
+                setState(() => _isHovered = true);
+              }
+            },
+            onExit: (_) {
+              if (_isHovered) {
+                setState(() => _isHovered = false);
+              }
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onPanStart: (_) => _startDragging(),
+              onTap: () {
+                if (!_minutesFocusNode.hasFocus && !_secondsFocusNode.hasFocus) {
+                  _rootFocusNode.requestFocus();
+                }
+                if (!showControls) {
+                  _revealControlsTemporarily();
+                }
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                decoration: BoxDecoration(
+                  color: _glassOpacity > 0.005
+                      ? Colors.black.withValues(alpha: _glassOpacity)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(20),
+                  border: _glassOpacity > 0.02
+                      ? Border.all(
+                          color: Colors.white.withValues(alpha: 0.12),
+                          width: 1,
+                        )
+                      : null,
+                ),
+                child: Stack(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      child: Center(
+                        child: SingleChildScrollView(
+                          physics: const NeverScrollableScrollPhysics(),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              _buildAutoHideSection(
+                                visible: showControls,
+                                child: _buildTopBar(),
+                              ),
+                              const SizedBox(height: 4),
+                              _buildTimeDisplay(
+                                isCountdown: isCountdown,
+                                displayDuration: displayDuration,
+                                digitColor: digitBaseColor,
+                                accentColor: accentColor,
+                              ),
+                              if (isCountdown) ...[
+                                const SizedBox(height: 5),
+                                _buildAutoHideSection(
+                                  visible: showControls,
+                                  child: _buildProgressBar(progress, accentColor),
+                                ),
+                              ] else
+                                const SizedBox(height: 6),
+                              const SizedBox(height: 5),
+                              _buildAutoHideSection(
+                                visible: showControls,
+                                child: _buildStatsRow(isCountdown),
+                              ),
+                              const SizedBox(height: 6),
+                              _buildAutoHideSection(
+                                visible: showControls ||
+                                    (isCountdown && _countdownFinished),
+                                child: _buildControlButtons(isCountdown),
+                              ),
+                              if (isCountdown && _showDurationEditor) ...[
+                                const SizedBox(height: 8),
+                                _buildDurationEditor(),
+                              ],
+                              if (!isCountdown && _showLapsPanel) ...[
+                                const SizedBox(height: 8),
+                                _buildLapsPanel(),
+                              ],
+                              if (_showSettingsPanel) ...[
+                                const SizedBox(height: 8),
+                                _buildSettingsPanel(),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    // Manual corner resize handle (visible on hover)
+                    Positioned(
+                      right: 4,
+                      bottom: 4,
+                      child: _buildAutoHideSection(
                         visible: showControls,
-                        child: _buildTopBar(),
+                        child: Tooltip(
+                          message: 'Boyutu sürükleyerek ayarla',
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onPanStart: (_) => _startCornerResize(),
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.resizeDownRight,
+                              child: Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: Icon(
+                                  Icons.south_east_rounded,
+                                  size: 13,
+                                  color: Colors.white.withValues(alpha: 0.7),
+                                  shadows: _readableTextShadows(),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: 4),
-                      _buildTimeDisplay(
-                        isCountdown: isCountdown,
-                        displayDuration: displayDuration,
-                        digitColor: digitBaseColor,
-                        accentColor: accentColor,
-                      ),
-                      if (isCountdown) ...[
-                        const SizedBox(height: 6),
-                        _buildProgressBar(progress, accentColor),
-                      ] else
-                        const SizedBox(height: 9),
-                      const SizedBox(height: 8),
-                      _buildAutoHideSection(
-                        visible: showControls ||
-                            (isCountdown && _countdownFinished),
-                        child: _buildControlButtons(isCountdown),
-                      ),
-                      if (isCountdown && _showDurationEditor) ...[
-                        const SizedBox(height: 8),
-                        _buildDurationEditor(),
-                      ],
-                      if (_showSettingsPanel) ...[
-                        const SizedBox(height: 8),
-                        _buildSettingsPanel(),
-                      ],
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -720,7 +1009,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
       ignoring: !visible,
       child: AnimatedOpacity(
         opacity: visible ? 1.0 : 0.0,
-        duration: const Duration(milliseconds: 200),
+        duration: const Duration(milliseconds: 180),
         curve: Curves.easeInOut,
         child: child,
       ),
@@ -742,7 +1031,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
           _buildModeSelector(),
           const Spacer(),
           _buildTinyIconButton(
-            icon: Icons.tune_rounded,
+            icon: Icons.palette_outlined,
             tooltip: 'Görünüm & Boyut Ayarları',
             color: _showSettingsPanel ? AppTheme.secondary : Colors.white,
             onTap: _toggleSettingsPanel,
@@ -861,8 +1150,8 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     final tenths = (displayDuration.inMilliseconds % 1000) ~/ 100;
     final formatted = _formatDuration(displayDuration);
     final double activeFontSize = displayDuration.inHours > 0
-        ? _sizePreset.hourFontSize
-        : _sizePreset.fontSize;
+        ? (_fontSize * 0.78).clamp(20.0, 96.0)
+        : _fontSize;
 
     final Color effectiveColor = digitColor.withValues(alpha: _textOpacity);
     final shadows = [
@@ -898,7 +1187,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
               child: Text(
                 '.$tenths',
                 style: TextStyle(
-                  fontSize: (activeFontSize * 0.42).clamp(16.0, 34.0),
+                  fontSize: (activeFontSize * 0.42).clamp(14.0, 42.0),
                   fontWeight: FontWeight.w700,
                   color: effectiveColor.withValues(
                     alpha: (0.85 * _textOpacity).clamp(0.2, 1.0),
@@ -950,8 +1239,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
   }
 
   Widget _buildProgressBar(double progress, Color accentColor) {
-    final double barWidth =
-        (_sizePreset.compactWindowSize.width - 110).clamp(170.0, 310.0);
+    final double barWidth = (_fontSize * 3.8).clamp(170.0, 340.0);
     return Opacity(
       opacity: _textOpacity,
       child: Container(
@@ -987,6 +1275,82 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     );
   }
 
+  Widget _buildStatsRow(bool isCountdown) {
+    final workedHoursDecimal =
+        (_todayWorkedDuration.inMinutes / 60.0).toStringAsFixed(1);
+    return Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      alignment: WrapAlignment.center,
+      children: [
+        InkWell(
+          onTap: isCountdown ? null : _toggleLapsPanel,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: !isCountdown && _showLapsPanel
+                  ? AppTheme.secondary.withValues(alpha: 0.72)
+                  : Colors.black.withValues(alpha: 0.36),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.flag_outlined,
+                  size: 11.5,
+                  color: AppTheme.accentAmber,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'Tur: $_activeLapCount',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Tooltip(
+          message:
+              'Bugün toplam: ${_formatDuration(_todayWorkedDuration)} ($workedHoursDecimal sa)',
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.36),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.schedule_rounded,
+                  size: 11.5,
+                  color: AppTheme.secondary,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'Bugün: ${_formatTodayWorkedHours(_todayWorkedDuration)}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildControlButtons(bool isCountdown) {
     return Wrap(
       spacing: 7,
@@ -1005,6 +1369,12 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
               : AppTheme.primary.withValues(alpha: 0.86),
           onTap: _toggleStartPause,
         ),
+        if (!isCountdown)
+          _buildActionPill(
+            icon: Icons.flag_rounded,
+            label: 'Tur',
+            onTap: _recordStopwatchLap,
+          ),
         if (isCountdown && _countdownFinished)
           _buildActionPill(
             icon: Icons.add_rounded,
@@ -1061,6 +1431,107 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildLapsPanel() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.62),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Text(
+                'Turlar (${_stopwatchLaps.length})',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              if (_stopwatchLaps.isNotEmpty)
+                InkWell(
+                  onTap: () => setState(() => _stopwatchLaps.clear()),
+                  child: const Text(
+                    'Temizle',
+                    style: TextStyle(
+                      color: AppTheme.accentRose,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (_stopwatchLaps.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'Henüz tur kaydedilmedi. (Kısayol: L)',
+                style: TextStyle(color: Colors.white60, fontSize: 10.5),
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 74),
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: _stopwatchLaps.length,
+                itemBuilder: (context, idx) {
+                  final lapIndex = _stopwatchLaps.length - 1 - idx;
+                  final total = _stopwatchLaps[lapIndex];
+                  final prev = lapIndex == 0
+                      ? Duration.zero
+                      : _stopwatchLaps[lapIndex - 1];
+                  final split = total - prev;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: [
+                        Text(
+                          '#${lapIndex + 1}',
+                          style: const TextStyle(
+                            color: AppTheme.accentAmber,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '+${_formatStopwatchWithTenths(split)}',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 10.5,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          _formatStopwatchWithTenths(total),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1155,11 +1626,14 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
   }
 
   Widget _buildSettingsPanel() {
+    final workedHoursDecimal =
+        (_todayWorkedDuration.inMinutes / 60.0).toStringAsFixed(1);
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.62),
+        color: Colors.black.withValues(alpha: 0.66),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
       ),
@@ -1167,7 +1641,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Size selector row
+          // Size presets + manual +/- & slider
           Row(
             children: [
               const Text(
@@ -1182,24 +1656,46 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
               for (final preset in TimerSizePreset.values) ...[
                 _buildPresetChip(
                   label: preset.label,
-                  selected: _sizePreset == preset,
+                  selected: (_fontSize - preset.fontSize).abs() < 1.0,
                   onTap: () {
-                    setState(() => _sizePreset = preset);
-                    _syncWindowSize();
+                    _setFontSize(preset.fontSize);
                     _savePreferences();
                   },
                 ),
-                if (preset != TimerSizePreset.extraLarge)
-                  const SizedBox(width: 4),
+                const SizedBox(width: 4),
               ],
+              _buildPresetChip(
+                label: '-',
+                onTap: () {
+                  _setFontSize(_fontSize - 4);
+                  _savePreferences();
+                },
+              ),
+              const SizedBox(width: 3),
+              _buildPresetChip(
+                label: '+',
+                onTap: () {
+                  _setFontSize(_fontSize + 4);
+                  _savePreferences();
+                },
+              ),
             ],
           ),
-          const SizedBox(height: 8),
-          // Color selector row
+          _buildCompactSliderRow(
+            label: 'Manuel',
+            valueLabel: '${_fontSize.round()}px',
+            value: _fontSize,
+            min: _minFontSize,
+            max: _maxFontSize,
+            onChanged: _setFontSize,
+            onChangeEnd: (_) => _savePreferences(),
+          ),
+          const SizedBox(height: 4),
+          // Color palette row + custom HSV palette toggle
           Row(
             children: [
               const Text(
-                'Renk',
+                'Renk Paleti',
                 style: TextStyle(
                   color: Colors.white70,
                   fontSize: 11,
@@ -1207,37 +1703,54 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
                 ),
               ),
               const Spacer(),
-              for (int i = 0; i < kTimerColors.length; i++) ...[
+              _buildPresetChip(
+                label: _showCustomPalette ? 'Paleti Gizle' : 'Özel Palet',
+                selected: _showCustomPalette,
+                onTap: () {
+                  setState(() => _showCustomPalette = !_showCustomPalette);
+                  _syncWindowSize();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final swatch in kTimerPaletteSwatches)
                 Tooltip(
-                  message: kTimerColors[i].name,
+                  message: swatch.name,
                   child: InkWell(
-                    onTap: () {
-                      setState(() => _colorIndex = i);
-                      _savePreferences();
-                    },
+                    onTap: () => _selectColor(swatch.color),
                     borderRadius: BorderRadius.circular(12),
                     child: Container(
                       width: 20,
                       height: 20,
                       decoration: BoxDecoration(
-                        color: kTimerColors[i].color,
+                        color: swatch.color,
                         shape: BoxShape.circle,
                         border: Border.all(
-                          color: _colorIndex == i
+                          color: _selectedColor.toARGB32() ==
+                                  swatch.color.toARGB32()
                               ? AppTheme.primaryLight
                               : Colors.white.withValues(alpha: 0.35),
-                          width: _colorIndex == i ? 2.5 : 1,
+                          width: _selectedColor.toARGB32() ==
+                                  swatch.color.toARGB32()
+                              ? 2.5
+                              : 1,
                         ),
                       ),
                     ),
                   ),
                 ),
-                if (i < kTimerColors.length - 1) const SizedBox(width: 6),
-              ],
             ],
           ),
+          if (_showCustomPalette) ...[
+            const SizedBox(height: 8),
+            _buildCustomColorPalette(),
+          ],
           const SizedBox(height: 6),
-          // Text opacity / brightness slider
           _buildCompactSliderRow(
             label: 'Parlaklık',
             valueLabel: '${(_textOpacity * 100).round()}%',
@@ -1247,7 +1760,6 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
             onChanged: (val) => setState(() => _textOpacity = val),
             onChangeEnd: (_) => _savePreferences(),
           ),
-          // Glass tint opacity slider
           _buildCompactSliderRow(
             label: 'Arka Cam',
             valueLabel: '${(_glassOpacity * 100).round()}%',
@@ -1258,15 +1770,129 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
             onChangeEnd: (_) => _savePreferences(),
           ),
           const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Bugün: ${_formatDuration(_todayWorkedDuration)} ($workedHoursDecimal sa)',
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              _buildPresetChip(
+                label: 'Günü Sıfırla',
+                onTap: _resetTodayStats,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
           const Center(
             child: Text(
-              'Space: Başlat/Duraklat • R: Sıfırla • M: Mod • P: Sabitle',
+              'Space: Başlat/Duraklat • R: Sıfırla • L: Tur • M: Mod • P: Sabitle',
               style: TextStyle(
                 color: Colors.white54,
                 fontSize: 9.5,
                 fontWeight: FontWeight.w500,
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCustomColorPalette() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const SizedBox(
+                width: 54,
+                child: Text(
+                  'Renk Tonu',
+                  style: TextStyle(color: Colors.white70, fontSize: 10.5),
+                ),
+              ),
+              Expanded(
+                child: Container(
+                  height: 12,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(8),
+                    gradient: const LinearGradient(
+                      colors: [
+                        Color(0xFFFF0000),
+                        Color(0xFFFFFF00),
+                        Color(0xFF00FF00),
+                        Color(0xFF00FFFF),
+                        Color(0xFF0000FF),
+                        Color(0xFFFF00FF),
+                        Color(0xFFFF0000),
+                      ],
+                    ),
+                  ),
+                  child: SliderTheme(
+                    data: SliderThemeData(
+                      trackHeight: 12,
+                      activeTrackColor: Colors.transparent,
+                      inactiveTrackColor: Colors.transparent,
+                      thumbShape:
+                          const RoundSliderThumbShape(enabledThumbRadius: 7),
+                      overlayShape:
+                          const RoundSliderOverlayShape(overlayRadius: 11),
+                      thumbColor: Colors.white,
+                    ),
+                    child: Slider(
+                      value: _paletteHsv.hue,
+                      min: 0.0,
+                      max: 360.0,
+                      onChanged: (hue) {
+                        final nextHsv = _paletteHsv.withHue(hue).withSaturation(
+                              _paletteHsv.saturation < 0.15
+                                  ? 0.85
+                                  : _paletteHsv.saturation,
+                            );
+                        setState(() => _paletteHsv = nextHsv);
+                        _selectColor(nextHsv.toColor(), updatePalette: false);
+                      },
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                width: 18,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: _selectedColor,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white70),
+                ),
+              ),
+            ],
+          ),
+          _buildCompactSliderRow(
+            label: 'Canlılık',
+            valueLabel: '${(_paletteHsv.saturation * 100).round()}%',
+            value: _paletteHsv.saturation,
+            min: 0.0,
+            max: 1.0,
+            onChanged: (sat) {
+              final nextHsv = _paletteHsv.withSaturation(sat);
+              setState(() => _paletteHsv = nextHsv);
+              _selectColor(nextHsv.toColor(), updatePalette: false);
+            },
+            onChangeEnd: (_) => _savePreferences(),
           ),
         ],
       ),
@@ -1285,7 +1911,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
     return Row(
       children: [
         SizedBox(
-          width: 62,
+          width: 58,
           child: Text(
             label,
             style: const TextStyle(
@@ -1306,7 +1932,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
               thumbColor: Colors.white,
             ),
             child: Slider(
-              value: value,
+              value: value.clamp(min, max),
               min: min,
               max: max,
               onChanged: onChanged,
@@ -1315,7 +1941,7 @@ class _FloatingTimerScreenState extends State<FloatingTimerScreen>
           ),
         ),
         SizedBox(
-          width: 34,
+          width: 40,
           child: Text(
             valueLabel,
             textAlign: TextAlign.right,

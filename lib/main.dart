@@ -28,7 +28,7 @@ void main() async {
       await windowManager.setHasShadow(false);
       await windowManager.setBackgroundColor(Colors.transparent);
       await windowManager.setAlwaysOnTop(true);
-      await windowManager.setResizable(false);
+      await windowManager.setResizable(true);
       await windowManager.setAlignment(Alignment.topRight);
       await windowManager.show();
       await windowManager.focus();
